@@ -58,6 +58,26 @@ Run from the repo root. Week N below means the new week (week 8 was loaded on 20
    `src/pages/master.html`, `src/pages/profile.html`, `dist/master.html`,
    `dist/profile.html` (plus any `dist/*.bundle.mjs` that changed).
 
+## Playoff (CFP)
+
+- Set `CFP = True` at the top of `data/import.py` (set it back to `False` for weekly
+  slates). The sheet needs only the 4 first-round games plus the 4 bye teams (`home`
+  filled, `away` blank). Kickoffs, seeds, bowls, semifinals and the final come from ESPN,
+  and ESPN's kickoff overrides the sheet's. The `TB_*` constants are ignored.
+- Each season, check `SEMI_TOP` / `SEMI_BOTTOM` against ESPN's bracket page.
+- Load `data/imports.json` at `schedule/cfp`. The page heading and select value are `CFP`.
+- `src/js/playoff.js` + `src/css/playoff.css` draw the bracket on both pages. Winners
+  advance through each game's `awayFrom` / `homeFrom`, so nothing is re-imported between
+  rounds. Finals are saved to `results/cfp` while an admin has the scoreboard open.
+- Any other sheet row (both teams filled) is a bowl game. Bowls show in a sidebar, are
+  keyed `bowl<espnId>` under `schedule/cfp`, and can be added later: add the row, re-run
+  the import, reload `schedule/cfp`. Their points are a separate pool: 1, 2 and 3, each
+  usable 4 times, sized for 12 bowls (`POINT_USES` in `playoff.js`), shown as "Bowl Points" on the scoreboard; they do not affect the CFP standings
+  but do count in the season total.
+- Picks are made round by round. Confidence points: first round 1-4, quarterfinals 5-8,
+  semifinals 9-10, final 11, each used once (`ROUND_POINTS` in `playoff.js`). The
+  tiebreaker is the champion (`type: "champion"`) and locks at the first kickoff.
+
 ## Data model (Firebase RTDB)
 
 - `schedule/weekN/gameK` – `{ away, home, time, humanDate, espnId }`

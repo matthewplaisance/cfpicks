@@ -5,6 +5,8 @@
 // Picks and results store the exact `away` / `home` strings, so every winner
 // this module reports is one of those strings, never an ESPN name.
 
+import { TBD, bowlKeys, gameKeys, resolveGame } from "./playoff";
+
 const ESPN_SCOREBOARD =
   "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard";
 
@@ -115,12 +117,17 @@ function summarizeEvent(game, ev) {
   const home = comp.competitors.find((c) => c.homeAway === "home");
   const away = comp.competitors.find((c) => c.homeAway === "away");
   const type = comp.status?.type ?? {};
-  const homeScore = Number(home.score ?? 0);
-  const awayScore = Number(away.score ?? 0);
+  // Playoff matchups are built from the bracket, so ESPN may list the teams the
+  // other way round. Report scores by the pool's home/away, not ESPN's.
+  const flipped = teamMatches(game.home, away) || teamMatches(game.away, home);
+  const [ours, theirs] = flipped ? [away, home] : [home, away];
+  const homeScore = Number(ours.score ?? 0);
+  const awayScore = Number(theirs.score ?? 0);
   const completed = Boolean(type.completed);
   let winner = null;
   if (completed && homeScore !== awayScore)
     winner = homeScore > awayScore ? game.home : game.away;
+  if (winner === TBD) winner = null;
   return {
     espnId: ev.id,
     state: type.state ?? "pre", // pre | in | post
@@ -128,8 +135,8 @@ function summarizeEvent(game, ev) {
     detail: type.shortDetail ?? type.description ?? "",
     homeScore,
     awayScore,
-    homeAbbr: home.team?.abbreviation ?? game.home,
-    awayAbbr: away.team?.abbreviation ?? game.away,
+    homeAbbr: ours.team?.abbreviation ?? game.home,
+    awayAbbr: theirs.team?.abbreviation ?? game.away,
     winner,
   };
 }
@@ -137,12 +144,14 @@ function summarizeEvent(game, ev) {
 // Tiebreaker config lives on schedule.tiebreaker:
 //   { game: "game2", type: "total" }                  -> home + away points
 //   { game: "game2", type: "margin", team: "Texas" }  -> team points - opponent points
+//   { game: "game11", type: "champion" }              -> winning team name
 function computeTiebreaker(weekSchedule, live) {
   const tb = weekSchedule?.tiebreaker;
   if (!tb || !tb.game) return null;
   const game = weekSchedule[tb.game];
   const l = live[tb.game];
   if (!game || !l || !l.completed) return null;
+  if (tb.type === "champion") return l.winner;
   if (tb.type === "margin") {
     const team = normalizeName(tb.team ?? game.home);
     const teamIsHome = normalizeName(game.home) === team;
@@ -152,15 +161,27 @@ function computeTiebreaker(weekSchedule, live) {
 }
 
 // One fetch: returns { games: { game1: summary, ... }, tb, fetchedAt }.
-export async function fetchLiveScores(weekSchedule) {
-  const games = scheduleGames(weekSchedule);
+// `results` (game key -> winner) fills playoff slots that earlier rounds decided.
+export async function fetchLiveScores(weekSchedule, results = {}) {
+  // The playoff runs for weeks: skip rounds that are still days away.
+  const soon = Date.now() / 1000 + 2 * 86400;
+  const games = scheduleGames(weekSchedule).filter(
+    ([, g]) => !g.round || Number(g.time) < soon
+  );
   if (!games.length) return { games: {}, tb: null, fetchedAt: Date.now() };
   const dates = new Set(games.map(([, g]) => espnDate(Number(g.time))));
   const events = await fetchEvents(dates);
   const live = {};
-  for (const [key, game] of games) {
+  const resolved = { ...weekSchedule };
+  const winners = { ...results };
+  const wanted = new Set(games.map(([key]) => key));
+  for (const key of [...gameKeys(weekSchedule), ...bowlKeys(weekSchedule)]) {
+    const game = (resolved[key] = resolveGame(resolved, winners, key));
+    if (!wanted.has(key)) continue;
     const ev = findEvent(game, events);
-    if (ev) live[key] = summarizeEvent(game, ev);
+    if (!ev) continue;
+    live[key] = summarizeEvent(game, ev);
+    if (live[key].winner && !winners[key]) winners[key] = live[key].winner;
   }
   return { games: live, tb: computeTiebreaker(weekSchedule, live), fetchedAt: Date.now() };
 }
@@ -168,7 +189,7 @@ export async function fetchLiveScores(weekSchedule) {
 // Poll ESPN for a week's games. Calls onUpdate(result) after every successful
 // fetch and onError(err) on failure. Stops itself once every game is final.
 // Returns a stop() function.
-export function startLivePolling(weekSchedule, { onUpdate, onError, intervalMs = 60000 } = {}) {
+export function startLivePolling(weekSchedule, { onUpdate, onError, intervalMs = 60000, getResults } = {}) {
   const games = scheduleGames(weekSchedule);
   if (!games.length) return () => {};
   const firstKickoff = Math.min(...games.map(([, g]) => Number(g.time)));
@@ -182,7 +203,7 @@ export function startLivePolling(weekSchedule, { onUpdate, onError, intervalMs =
     if (Date.now() / 1000 < firstKickoff - 600) return; // nothing to see yet
     inFlight = true;
     try {
-      const result = await fetchLiveScores(weekSchedule);
+      const result = await fetchLiveScores(weekSchedule, getResults?.());
       if (stopped) return;
       onUpdate?.(result);
       const matched = Object.values(result.games);

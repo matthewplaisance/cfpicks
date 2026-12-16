@@ -1,6 +1,7 @@
 import { getDatabase, ref, onValue, get, update } from "firebase/database";
 import { onAuthStateChangedFb } from "./auth";
 import { startLivePolling } from "./live";
+import { bowlKeys, gameKeys, potentialPoints, renderBracket, resolveSchedule } from "./playoff";
 import { json, scalePoint, select } from "d3";
 
 const reportError = (msg) => {
@@ -33,8 +34,16 @@ async function fetchData(refer) {
   return snapshot.val();
 }
 
+// Distance from the tiebreaker result. The playoff tiebreaker is a team name,
+// which is either right (0) or wrong (1).
+function tbDiff(result, pick) {
+  if (Number.isNaN(Number(result))) return result === pick ? 0 : 1;
+  return Math.abs(result - pick);
+}
+
 function initTable(userData, dataWinners, dataGames, week) {
   th(dataGames);
+  const bowls = bowlKeys(dataGames);
   let unixNow = Math.floor(new Date().getTime() / 1000);
   let tableBody = document.getElementById("tbody");
   let winner = {
@@ -48,7 +57,6 @@ function initTable(userData, dataWinners, dataGames, week) {
     if (user == "IWBJNJ2Zd2OEIndMcKgXpRfRF3C3") continue;
     let points = 0;
     let pp = 0;
-    const ppSet = new Set([2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
     let weekInfo = userData[user][week];
     if (!weekInfo) weekInfo = {};
     let rowArray = [];
@@ -59,14 +67,16 @@ function initTable(userData, dataWinners, dataGames, week) {
     let cpp = cell(`${user}_ppoints`, points);
     row.append(cellp);
     row.append(cpp);
-    for (let i = 1; i < Object.keys(dataGames).length + 1; i++)
+    const bowlCell = cell(`${user}_bowls`, 0);
+    if (bowls.length) row.append(bowlCell);
+    for (let i = 1; i <= gameKeys(dataGames).length; i++)
       row.append(cell(posmap[i]));
     //if (week == 'week14'){
     //    for (let i = 1;i<9;i++)row.append(cell(`rank${i}`))
     //}
     for (const [idx, game] of Object.entries(posmap)) {
       const rank = `rank${idx - 5}`;
-      const iRow = parseInt(idx) + 2;
+      const iRow = parseInt(idx) + (bowls.length ? 3 : 2);
       if (weekInfo.hasOwnProperty(game)) {
         const info = weekInfo[game];
         if (info) {
@@ -106,13 +116,6 @@ function initTable(userData, dataWinners, dataGames, week) {
         }
         if (dataWinners[rank] == "" || dataWinners[rank] == info.pick) pp += 2;
       }
-       if (
-          dataGames[game]?.time < unixNow &&
-          (dataWinners[game] != weekInfo[game]?.pick || !weekInfo[game]?.pick)
-        ) {
-          const v = weekInfo?.[game]?.points ?? (ppSet.size ? Math.min(...ppSet) : null);
-            if (v != null) ppSet.delete(parseInt(v, 10));
-        }
     }
 
     if (points > winner["points"]) {
@@ -123,8 +126,8 @@ function initTable(userData, dataWinners, dataGames, week) {
       if (dataWinners.hasOwnProperty("tb")) {
         const tbr = dataWinners.tb;
         if (tbr) {
-          const currDiff = Math.abs(tbr - weekInfo["tb"]?.pick);
-          const winnerDiff = Math.abs(tbr - winner.tb);
+          const currDiff = tbDiff(tbr, weekInfo["tb"]?.pick);
+          const winnerDiff = tbDiff(tbr, winner.tb);
           if (currDiff < winnerDiff) {
             winner["points"] = points;
             winner.user = [user];
@@ -140,8 +143,23 @@ function initTable(userData, dataWinners, dataGames, week) {
         cellt.textContent = weekInfo["tb"].pick;
     }
     row.append(cellt);
+
+    // Bowls have their own total and do not affect the bracket standings.
+    let bowlPoints = 0;
+    for (const key of bowls) {
+      const info = weekInfo[key];
+      const c = cell(key);
+      if (info?.pick && dataGames[key].time < unixNow)
+        c.textContent = `${info.pick}: ${info.points}`;
+      if (info?.pick && dataWinners[key] == info.pick) {
+        c.style.background = colorW;
+        bowlPoints += parseInt(info.points);
+      }
+      row.append(c);
+    }
+    bowlCell.textContent = bowlPoints;
     cellp.textContent = points;
-    if (week == "cfp") pp = [...ppSet].reduce((a, v) => a + Number(v), 0);
+    if (week == "cfp") pp = potentialPoints(dataGames, weekInfo, dataWinners);
     cpp.textContent = pp;
     tableBody.append(row);
     cnt++;
@@ -235,10 +253,19 @@ function th(data) {
   rowGames.append(cellp);
   rowGames.append(c);
 
-  for (const [idx, game] of Object.entries(posmap)) {
+  const bowls = bowlKeys(data);
+  if (bowls.length) {
+    const b = document.createElement("th");
+    b.textContent = "Bowl Points";
+    rowGames.append(b);
+    rowDates.append(holder());
+  }
+
+  const addGame = (game) => {
     if (data.hasOwnProperty(game)) {
       let cell = document.createElement("th");
-      cell.textContent = `${data[game]["away"]} at ${data[game]["home"]}`;
+      const { away, home, bowl } = data[game];
+      cell.textContent = bowl ? `${bowl}: ${away} vs ${home}` : `${away} at ${home}`;
 
       rowGames.append(cell);
       let celld = document.createElement("td");
@@ -247,7 +274,8 @@ function th(data) {
       celld.textContent = data[game]["humanDate"];
       rowDates.append(celld);
     }
-  }
+  };
+  Object.values(posmap).forEach(addGame);
 
   const tbc = document.createElement("th");
   tbc.textContent = `TB: ${data["tiebreaker"]["home"]}`;
@@ -256,6 +284,8 @@ function th(data) {
 
   rowGames.append(tbc);
   rowDates.append(tbcell);
+
+  bowls.forEach(addGame);
 }
 
 const holder = () => {
@@ -424,13 +454,21 @@ function renderInner() {
   const week = currentWeek();
   const table = document.getElementById("tbody");
   while (table.firstChild) table.removeChild(table.firstChild);
+  document.getElementById("playoffBracket").replaceChildren();
   if (week == "season") {
     displaySeason(seasonData);
     return;
   }
   if (!dataGames || !Object.keys(dataGames).includes(week)) return;
   const merged = mergedWinners(week);
-  initTable(userData, merged, dataGames[week], week);
+  const schedule = resolveSchedule(dataGames[week], merged);
+  if (week == "cfp")
+    renderBracket(document.getElementById("playoffBracket"), schedule, {
+      winners: merged,
+      live: live.week === week ? live.games : {},
+      below: { label: "Standings", node: document.querySelector(".table-responsive") },
+    });
+  initTable(userData, merged, schedule, week);
   displayTBR(merged);
   applyLiveScores(week);
 }
@@ -468,6 +506,7 @@ function watchWeek(week) {
   }
   setStatus("Live scores: waiting for kickoff");
   stopPolling = startLivePolling(dataGames[week], {
+    getResults: () => winnerData[week] ?? {},
     onUpdate: (result) => {
       live = { week, ...result };
       render();

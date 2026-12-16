@@ -1,6 +1,7 @@
 import { getDatabase, ref, set, onValue } from "firebase/database";
 import { onAuthStateChangedFb, logoutFb,watchAuthAndRedirect  } from "./auth";
-import { json } from "d3";
+import { startLivePolling } from "./live";
+import { hasStarted, pointValues, renderBracket, resolveSchedule } from "./playoff";
 watchAuthAndRedirect();
 
 
@@ -56,6 +57,7 @@ async function submit(week, picks) {
         } catch (error) {
           msgEl.innerText = error;
           msgEl.style.color = "red";
+          return;
         }
       }
       msgEl.innerText = "Submitted!";
@@ -109,7 +111,6 @@ async function fetchData(refer) {
 
 function createCard(data, game, gn) {
   const isTiebreaker = !data?.hasOwnProperty("away");
-  const isCfp = week === "cfp";
 
   const cardDiv = document.createElement("div");
   cardDiv.className = "match-card card card-statistics";
@@ -137,7 +138,7 @@ function createCard(data, game, gn) {
   leftTeamH4.id = `g${gn}t1`;
   leftTeamH4.style.cursor = isTiebreaker ? "default" : "pointer";
   leftTeamH4.textContent = isTiebreaker
-    ? (isCfp ? "Championship Winner?" : data?.home || "Tiebreaker")
+    ? data?.home || "Tiebreaker"
     : data.away;
 
   const rightTeamH4 = document.createElement("h4");
@@ -150,7 +151,6 @@ function createCard(data, game, gn) {
   dateP.className = "text-muted d-flex justify-content-between align-items-center";
   dateP.innerHTML = `
     <span><i class="fa fa-calendar mr-1" aria-hidden="true"></i>${data?.humanDate || ""}</span>
-    <span><i class="fa fa-calendar mr-1" aria-hidden="true"></i>${isCfp && cc[gn - 1] ? cc[gn - 1] : ""}</span>
   `;
 
   leftTeamDiv.appendChild(leftTeamH4);
@@ -163,7 +163,7 @@ function createCard(data, game, gn) {
 
   if (!isTiebreaker) {
     for (let i = 1; i < NUM_GAMES; i += 1) {
-      const pts = isCfp ? i * 2 : i;
+      const pts = i;
       const boxDiv = document.createElement("div");
       boxDiv.className = "box";
       boxDiv.textContent = pts;
@@ -175,12 +175,8 @@ function createCard(data, game, gn) {
     }
   } else {
     const tbInput = document.createElement("input");
-    if (isCfp) {
-      tbInput.placeholder = "Team name...";
-    } else {
-      tbInput.type = "number";
-      tbInput.placeholder = "0";
-    }
+    tbInput.type = "number";
+    tbInput.placeholder = "0";
     tbInput.id = "tb";
     tbInput.className = "form__input";
     cardBodyDiv.append(tbInput);
@@ -190,38 +186,12 @@ function createCard(data, game, gn) {
   return cardDiv;
 }
 
-function makeCol(title, extraClass = "") {
-  const col = document.createElement("div");
-  col.className = `bracket-col ${extraClass}`.trim();
-
-  const h = document.createElement("div");
-  h.className = "bracket-col-title";
-  h.textContent = title;
-
-  const body = document.createElement("div");
-  body.className = "bracket-col-body";
-
-  col.appendChild(h);
-  col.appendChild(body);
-  return { col, body };
-}
-
-function placeMatch(bodyEl, topExpr, cardEl) {
-  const shell = document.createElement("div");
-  shell.className = "match-shell";
-  shell.style.top = topExpr;
-  shell.appendChild(cardEl);
-  bodyEl.appendChild(shell);
-  return shell;
-}
-
 function initCards(data, week) {
   const wrapper = document.getElementById("card-wrapper");
   while (wrapper.firstChild) wrapper.removeChild(wrapper.firstChild);
   if (!data?.hasOwnProperty(week)) return;
 
-  if (week === "cfp") initBracket(wrapper, data, week);
-  else initGrid(wrapper, data, week);
+  initGrid(wrapper, data, week);
 }
 
 function initGrid(wrapper, data, week) {
@@ -240,60 +210,86 @@ function initGrid(wrapper, data, week) {
     wrapper.appendChild(createCard(data[week]["tiebreaker"], "tiebreaker", gn));
 }
 
-function initBracket(wrapper, data, week) {
-  wrapper.className = "bracket-stage";
+// ---- playoff bracket ---------------------------------------------------------
+function showMessage(text, color = "red") {
+  const msgEl = document.getElementById("err_msg");
+  msgEl.innerText = text;
+  msgEl.style.color = color;
+}
 
-  const bracket = document.createElement("div");
-  bracket.className = "bracket";
+async function startPlayoff(schedule) {
+  document.body.classList.add("playoff-picks"); // keeps Submit in reach on phones
+  const wrapper = document.getElementById("card-wrapper");
+  const results = (await fetchData(ref(db, "results/cfp"))) ?? {};
+  let live = {};
+  let resolved = schedule;
 
-  const c1 = makeCol("First Round", "first-round");
-  const c2 = makeCol("Quarterfinals", "quarterfinals");
-  const c3 = makeCol("Semifinals", "semifinals");
-  const c4 = makeCol("Championship", "final");
-
-  bracket.appendChild(c1.col);
-  bracket.appendChild(c2.col);
-  bracket.appendChild(c3.col);
-  bracket.appendChild(c4.col);
-  wrapper.appendChild(bracket);
-
-  let gn = 1;
-  const pos4 = (n) => `calc((var(--match-h) + var(--match-gap)) * ${n})`;
-
-  for (let i = 1; i <= 4; i += 1) {
-    placeMatch(c1.body, pos4(i - 1), createCard(data[week][`game${i}`], `game${i}`, gn));
-    gn++;
+  // Drop saved points that are not valid for the game's round.
+  for (const [game, p] of Object.entries(picks)) {
+    if (game === "tb" || !schedule[game] || hasStarted(schedule[game])) continue;
+    if (!pointValues(schedule, game).includes(Number(p.points))) p.points = null;
   }
 
-  for (let i = 5; i <= 8; i += 1) {
-    placeMatch(c2.body, pos4(i - 5), createCard(data[week][`game${i}`], `game${i}`, gn));
-    gn++;
-  }
+  const draw = () => {
+    const winners = { ...results };
+    for (const [game, l] of Object.entries(live))
+      if (l.winner && !winners[game]) winners[game] = l.winner;
+    resolved = resolveSchedule(schedule, winners);
+    renderBracket(wrapper, resolved, {
+      winners,
+      live,
+      picks,
+      onPick: (game, pick) => change(resolved[game], game, { pick }),
+      onPoints: (game, points) => change(resolved[game], game, { points }),
+      onChampion: (pick) => {
+        if (hasStarted(schedule.tiebreaker)) showMessage("The championship pick is locked");
+        else if (pick) picks.tb = { pick, points: 0 };
+        else delete picks.tb;
+        draw();
+      },
+    });
+  };
 
-  placeMatch(
-    c3.body,
-    `calc((var(--match-h) / 2) + (var(--match-gap) / 2) + (var(--match-h) + var(--match-gap)) * 0)`,
-    createCard(data[week][`game9`], "game9", gn)
-  );
-  gn++;
+  const change = (info, game, update) => {
+    if (hasStarted(info)) {
+      showMessage(`${info.away} vs ${info.home} has already kicked off`);
+    } else {
+      showMessage("");
+      picks[game] = { pick: null, points: null, ...picks[game], ...update };
+      const values = pointValues(schedule, game);
+      if (values.length === 1) picks[game].points = String(values[0]);
+      if (!picks[game].pick && !picks[game].points) delete picks[game];
+    }
+    draw();
+  };
 
-  placeMatch(
-    c3.body,
-     `calc((var(--match-h) / 2) + (var(--match-gap) / 2) + (var(--match-h) + var(--match-gap)) * 2)`,
-    createCard(data[week][`game10`], "game10", gn)
-  );
-  gn++;
+  submitBtn.addEventListener("click", () => {
+    // Games already kicked off keep whatever was saved before kickoff.
+    const open = {};
+    for (const [game, p] of Object.entries(picks)) {
+      const info = game === "tb" ? schedule.tiebreaker : resolved[game];
+      if (!info || hasStarted(info)) continue;
+      if (game !== "tb" && (!p.pick || !p.points)) {
+        const missing = p.pick ? "confidence points" : "a winner";
+        showMessage(`Choose ${missing} for ${info.away} vs ${info.home}`);
+        return;
+      }
+      open[game] = p;
+    }
+    if (!Object.keys(open).length) showMessage("No open picks to submit");
+    else submit(week, open);
+  });
 
-  const finalTop = `calc(var(--match-h) + var(--match-gap))`;
-  const pairShell = document.createElement("div");
-  pairShell.className = "match-shell final-pair";
-  pairShell.style.top = finalTop;
-
-  pairShell.appendChild(createCard(data[week][`game11`], "game11", gn));
-  gn++;
-  pairShell.appendChild(createCard(data[week][`tiebreaker`], "tiebreaker", gn));
-
-  c4.body.appendChild(pairShell);
+  draw();
+  startLivePolling(schedule, {
+    getResults: () => results,
+    onUpdate: ({ games }) => {
+      if (JSON.stringify(games) === JSON.stringify(live)) return;
+      live = games;
+      draw();
+    },
+    onError: (err) => console.warn("Live scores unavailable:", err),
+  });
 }
 
 const authReady = new Promise((res) => {
@@ -308,20 +304,6 @@ await authReady;
 $(document).ready(function () {
   $("#header").load("../src/pages/header.html");
 });
-
-const cc = [
-  'First Round',
-  'First Round',
-  'First Round',
-  'First Round',
-  'Quaterfinals Orange Bowl',
-  'Quaterfinals Rose Bowl',
-  'Quaterfinals Sugar Bowl',
-  'Quaterfinals Cotton Bowl',
-  'Semifinals Peach Bowl',
-  'Semifinals Fiesta Bowl',
-  'Championship',
-]
 
 const uid = localStorage.uid;
 console.log("uid :>> ", uid);
@@ -352,10 +334,14 @@ for (let game in picks) {
     pointsPicked.push(String(picks[game].points))
 }
 
-initCards(gameData, week);
-setup(picks);
-const teams = document.querySelectorAll(".team");
 const submitBtn = document.getElementById("submit");
+if (week === "cfp") {
+  await startPlayoff(gameData[week]);
+} else {
+  initCards(gameData, week);
+  setup(picks);
+}
+const teams = document.querySelectorAll(".team");
 const points = document.querySelectorAll(".box");
 
 teams.forEach((el) => {
@@ -466,6 +452,7 @@ points.forEach((el) => {
 });
 
 submitBtn.addEventListener("click", function () {
+  if (week === "cfp") return; // startPlayoff has its own handler
   const tbel = document.getElementById("tb");
   picks["tb"] = {
     pick: String(tbel.value),
