@@ -454,7 +454,7 @@ function renderInner() {
   const week = currentWeek();
   const table = document.getElementById("tbody");
   while (table.firstChild) table.removeChild(table.firstChild);
-  document.getElementById("playoffBracket").replaceChildren();
+  if (week != "cfp") document.getElementById("playoffBracket").replaceChildren();
   if (week == "season") {
     displaySeason(seasonData);
     return;

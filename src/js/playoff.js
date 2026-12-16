@@ -270,6 +270,8 @@ function bowlSidebar(keys, schedule, opts) {
   return side;
 }
 
+let onPageScroll = null;
+
 // Small screens only (see playoff.css): jump to a round, the bowls or the table.
 function tabBar(scroller, side, below) {
   const bar = el("nav", "po-tabs");
@@ -291,15 +293,20 @@ function tabBar(scroller, side, below) {
   const cell = (round) => scroller.querySelector(`.po-cell-${round}`);
   const offset = (round) => cell(round).offsetLeft - cell("first").offsetLeft;
   const rounds = ["first", "quarter", "semi", "final"];
-  const buttons = ["Round 1", "Quarters", "Semis", "Final"].map((label, i) =>
+  const buttons = ["Rd 1", "QF", "Semis", "Final"].map((label, i) =>
     add(label, () => {
       scroller.scrollTo({ left: offset(rounds[i]), behavior: smooth });
       // Later rounds sit lower in the bracket, so bring the first card up too.
-      pageTo(i ? cell(rounds[i]).querySelector(".po-card") : scroller);
+      pageTo(i ? cell(rounds[i]).querySelector(".po-bowl-name") : scroller);
     })
   );
-  if (side) add("Bowls", () => pageTo(side));
-  if (below) add(below.label, () => pageTo(below.node));
+  const sections = []; // things under the bracket, top to bottom
+  const addSection = (label, node) => {
+    buttons.push(add(label, () => pageTo(node)));
+    sections.push(node);
+  };
+  if (side) addSection("Bowls", side);
+  if (below) addSection(below.label, below.node);
 
   const mark = () => {
     const atEnd = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 2;
@@ -308,9 +315,18 @@ function tabBar(scroller, side, below) {
       if (scroller.scrollLeft >= offset(round) - 60) current = i;
     });
     if (atEnd && scroller.scrollLeft > 0) current = rounds.length - 1;
+    sections.forEach((node, i) => {
+      if (node.getBoundingClientRect().top < window.innerHeight / 2) current = rounds.length + i;
+    });
+    const pageEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+    if (pageEnd && window.scrollY > 0 && sections.length) current = buttons.length - 1;
     buttons.forEach((b, i) => b.setAttribute("aria-current", String(i === current)));
   };
   scroller.addEventListener("scroll", mark, { passive: true });
+  // The bracket is redrawn often; keep only the newest page listener.
+  if (onPageScroll) window.removeEventListener("scroll", onPageScroll);
+  onPageScroll = mark;
+  window.addEventListener("scroll", mark, { passive: true });
   return { bar, mark };
 }
 
