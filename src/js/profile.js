@@ -224,10 +224,13 @@ async function startPlayoff(schedule) {
   let live = {};
   let resolved = schedule;
 
-  // Drop saved points that are not valid for the game's round.
+  // Drop saved points that are not valid for the game. The final has a
+  // single value and no selector, so fill that value in.
   for (const [game, p] of Object.entries(picks)) {
     if (game === "tb" || !schedule[game] || hasStarted(schedule[game])) continue;
-    if (!pointValues(schedule, game).includes(Number(p.points))) p.points = null;
+    const values = pointValues(schedule, game);
+    if (!values.includes(Number(p.points)))
+      p.points = values.length === 1 ? String(values[0]) : null;
   }
 
   const draw = () => {

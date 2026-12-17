@@ -7,16 +7,14 @@
 
 export const TBD = "TBD";
 const FINAL = "game11";
-// Confidence points step up by round; bowls are a separate, smaller pool.
-const ROUND_POINTS = {
-  first: [1, 2, 3, 4],
-  quarter: [5, 6, 7, 8],
-  semi: [9, 10],
-  final: [11],
-  bowl: [1, 2, 3],
+// Confidence point pools. `uses` is how many games in the pool each value can go
+// on. The first three rounds share one pool; the final is always worth 10.
+const POOLS = {
+  bracket: { rounds: ["first", "quarter", "semi"], values: [2, 4, 6, 8, 10], uses: 2 },
+  final: { rounds: ["final"], values: [10], uses: 1 },
+  bowl: { rounds: ["bowl"], values: [1, 2, 3], uses: 4 },
 };
-// How many games each value can go on. Anything not listed is once per round.
-const POINT_USES = { bowl: 4 };
+const poolOf = (game) => Object.values(POOLS).find((p) => p.rounds.includes(game.round));
 const ROUNDS = [
   ["first", "First Round"],
   ["quarter", "Quarterfinals"],
@@ -38,18 +36,22 @@ export function bowlKeys(schedule) {
 }
 
 // Points a pick on this game can be worth.
-export const pointValues = (schedule, key) => ROUND_POINTS[schedule[key].round];
+export const pointValues = (schedule, key) => poolOf(schedule[key]).values;
 
 // Bracket points still reachable. A started game counts as lost unless the pick
-// won; a missed pick costs the lowest value left unused in that round.
+// won; a missed pick costs the lowest value left unused in its pool.
 export function potentialPoints(schedule, picks, winners) {
   let total = 0;
-  for (const [round, values] of Object.entries(ROUND_POINTS)) {
-    if (round === "bowl") continue; // scored separately
-    const keys = gameKeys(schedule).filter((k) => schedule[k].round === round);
-    const used = keys.map((k) => Number(picks[k]?.points));
-    const unused = values.filter((v) => !used.includes(v));
-    total += values.reduce((a, v) => a + v, 0);
+  for (const { rounds, values, uses } of [POOLS.bracket, POOLS.final]) {
+    const keys = gameKeys(schedule).filter((k) => rounds.includes(schedule[k].round));
+    // Every value, repeated for each time it can be used, lowest first.
+    const pool = values.flatMap((v) => Array(uses).fill(v));
+    const unused = [...pool];
+    for (const key of keys) {
+      const i = unused.indexOf(Number(picks[key]?.points));
+      if (i >= 0) unused.splice(i, 1);
+    }
+    total += pool.reduce((a, v) => a + v, 0);
     for (const key of keys) {
       if (!hasStarted(schedule[key])) continue;
       const pick = picks[key]?.pick;
@@ -172,9 +174,9 @@ function pointsRow(key, schedule, opts) {
     return row;
   }
 
-  const uses = POINT_USES[game.round] ?? 1;
+  const { rounds, uses } = poolOf(game);
   const usedElsewhere = Object.entries(opts.picks ?? {})
-    .filter(([k, p]) => k !== key && schedule[k]?.round === game.round && p?.points != null)
+    .filter(([k, p]) => k !== key && rounds.includes(schedule[k]?.round) && p?.points != null)
     .map(([, p]) => Number(p.points));
   const label = el("label", null, "Confidence");
   const select = el("select");
@@ -264,7 +266,7 @@ function bowlSidebar(keys, schedule, opts) {
   const head = el("div", "po-side-head");
   head.append(
     el("strong", null, `Bowl Games (${keys.length})`),
-    el("span", null, `Use 1, 2 and 3 points up to ${POINT_USES.bowl} times each`)
+    el("span", null, `Use 1, 2 and 3 points up to ${POOLS.bowl.uses} times each`)
   );
   side.append(head, ...keys.map((k) => gameCard(k, schedule, opts)));
   return side;
