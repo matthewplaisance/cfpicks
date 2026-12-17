@@ -38,26 +38,25 @@ export function bowlKeys(schedule) {
 // Points a pick on this game can be worth.
 export const pointValues = (schedule, key) => poolOf(schedule[key]).values;
 
-// Bracket points still reachable. A started game counts as lost unless the pick
-// won; a missed pick costs the lowest value left unused in its pool.
+// Most points still reachable, bracket and bowls together. A started game counts
+// only if the pick won; a game not picked yet counts as the best value left.
 export function potentialPoints(schedule, picks, winners) {
   let total = 0;
-  for (const { rounds, values, uses } of [POOLS.bracket, POOLS.final]) {
-    const keys = gameKeys(schedule).filter((k) => rounds.includes(schedule[k].round));
+  for (const { rounds, values, uses } of Object.values(POOLS)) {
+    const keys = [...gameKeys(schedule), ...bowlKeys(schedule)].filter((k) =>
+      rounds.includes(schedule[k].round)
+    );
     // Every value, repeated for each time it can be used, lowest first.
-    const pool = values.flatMap((v) => Array(uses).fill(v));
-    const unused = [...pool];
-    for (const key of keys) {
-      const i = unused.indexOf(Number(picks[key]?.points));
+    const unused = values.flatMap((v) => Array(uses).fill(v));
+    const picked = keys.filter((k) => picks[k]?.pick);
+    for (const key of picked) {
+      const points = Number(picks[key].points);
+      const i = unused.indexOf(points);
       if (i >= 0) unused.splice(i, 1);
+      if (!hasStarted(schedule[key]) || winners[key] === picks[key].pick) total += points;
     }
-    total += pool.reduce((a, v) => a + v, 0);
-    for (const key of keys) {
-      if (!hasStarted(schedule[key])) continue;
-      const pick = picks[key]?.pick;
-      if (!pick) total -= unused.shift() ?? 0;
-      else if (winners[key] !== pick) total -= Number(picks[key].points);
-    }
+    for (const key of keys)
+      if (!picked.includes(key) && !hasStarted(schedule[key])) total += unused.pop() ?? 0;
   }
   return total;
 }
@@ -274,8 +273,9 @@ function bowlSidebar(keys, schedule, opts) {
 
 let onPageScroll = null;
 
-// Small screens only (see playoff.css): jump to a round, the bowls or the table.
-function tabBar(scroller, side, below) {
+// Small screens only (see playoff.css): jump to the standings table (scoreboard
+// only, above the bracket), a round or the bowls.
+function tabBar(scroller, side, standings) {
   const bar = el("nav", "po-tabs");
   bar.setAttribute("aria-label", "Jump to");
   const smooth = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
@@ -292,6 +292,7 @@ function tabBar(scroller, side, below) {
     return button;
   };
 
+  const standingsTab = standings && add("Standings", () => pageTo(standings));
   const cell = (round) => scroller.querySelector(`.po-cell-${round}`);
   const offset = (round) => cell(round).offsetLeft - cell("first").offsetLeft;
   const rounds = ["first", "quarter", "semi", "final"];
@@ -302,27 +303,21 @@ function tabBar(scroller, side, below) {
       pageTo(i ? cell(rounds[i]).querySelector(".po-bowl-name") : scroller);
     })
   );
-  const sections = []; // things under the bracket, top to bottom
-  const addSection = (label, node) => {
-    buttons.push(add(label, () => pageTo(node)));
-    sections.push(node);
-  };
-  if (side) addSection("Bowls", side);
-  if (below) addSection(below.label, below.node);
+  const bowlsTab = side && add("Bowls", () => pageTo(side));
 
   const mark = () => {
     const atEnd = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 2;
-    let current = 0;
+    let current = buttons[0];
     rounds.forEach((round, i) => {
-      if (scroller.scrollLeft >= offset(round) - 60) current = i;
+      if (scroller.scrollLeft >= offset(round) - 60) current = buttons[i];
     });
-    if (atEnd && scroller.scrollLeft > 0) current = rounds.length - 1;
-    sections.forEach((node, i) => {
-      if (node.getBoundingClientRect().top < window.innerHeight / 2) current = rounds.length + i;
-    });
+    if (atEnd && scroller.scrollLeft > 0) current = buttons.at(-1);
+    const reached = (node) => node.getBoundingClientRect().top < window.innerHeight / 2;
+    if (standingsTab && !reached(scroller)) current = standingsTab;
+    if (bowlsTab && reached(side)) current = bowlsTab;
     const pageEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
-    if (pageEnd && window.scrollY > 0 && sections.length) current = buttons.length - 1;
-    buttons.forEach((b, i) => b.setAttribute("aria-current", String(i === current)));
+    if (pageEnd && window.scrollY > 0 && bowlsTab) current = bowlsTab;
+    for (const b of bar.children) b.setAttribute("aria-current", String(b === current));
   };
   scroller.addEventListener("scroll", mark, { passive: true });
   // The bracket is redrawn often; keep only the newest page listener.
@@ -334,8 +329,8 @@ function tabBar(scroller, side, below) {
 
 // Draws the bracket, plus a bowl sidebar if there are any bowls, into `container`. `schedule` should come from
 // resolveSchedule. Options: winners, live (scores by game key), and for the
-// picks page picks, onPick, onPoints, onChampion. `below` = { label, node } adds
-// a small-screen shortcut to something further down the page.
+// picks page picks, onPick, onPoints, onChampion. The scoreboard passes
+// `standings` (its table, above the bracket) and `tabsIn` (where the tabs go).
 export function renderBracket(container, schedule, opts = {}) {
   const focusKey = container.contains(document.activeElement)
     ? document.activeElement.dataset.focus
@@ -392,8 +387,10 @@ export function renderBracket(container, schedule, opts = {}) {
     layout.classList.add("has-side");
     layout.append(side);
   }
-  const tabs = tabBar(scroller, side, opts.below);
-  container.replaceChildren(tabs.bar, layout);
+  const tabs = tabBar(scroller, side, opts.standings);
+  container.replaceChildren(layout);
+  if (opts.tabsIn) opts.tabsIn.replaceChildren(tabs.bar);
+  else container.prepend(tabs.bar);
   scroller.scrollLeft = scrollLeft;
   tabs.mark();
   if (side) side.scrollTop = sideTop;

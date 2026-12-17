@@ -72,8 +72,8 @@ Run from the repo root. Week N below means the new week (week 8 was loaded on 20
 - Any other sheet row (both teams filled) is a bowl game. Bowls show in a sidebar, are
   keyed `bowl<espnId>` under `schedule/cfp`, and can be added later: add the row, re-run
   the import, reload `schedule/cfp`. Their points are a separate pool: 1, 2 and 3, each
-  usable 4 times, sized for 12 bowls (`POOLS` in `playoff.js`), shown as "Bowl Points" on the scoreboard; they do not affect the CFP standings
-  but do count in the season total.
+  usable 4 times, sized for 12 bowls (`POOLS` in `playoff.js`), and they count in
+  the same Current / Potential Points totals, the CFP standings and the season total.
 - Picks are made round by round. Confidence points: 2, 4, 6, 8 and 10, each used twice on any
   games in the first three rounds; the final is always 10 (`POOLS` in `playoff.js`). The
   tiebreaker is the champion (`type: "champion"`) and locks at the first kickoff.

@@ -351,7 +351,12 @@ button.po-team.is-picked:hover {
 }
 
 #playoffBracket:not(:empty) {
-  margin-bottom: 1.5rem;
+  margin-top: 1.5rem;
+}
+
+/* no box of its own, so the tabs can stick for the whole scoreboard card */
+#playoffTabs {
+  display: contents;
 }
 
 /* tighter connectors so bracket + sidebar fit a 1440px laptop screen */

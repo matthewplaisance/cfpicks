@@ -67,8 +67,6 @@ function initTable(userData, dataWinners, dataGames, week) {
     let cpp = cell(`${user}_ppoints`, points);
     row.append(cellp);
     row.append(cpp);
-    const bowlCell = cell(`${user}_bowls`, 0);
-    if (bowls.length) row.append(bowlCell);
     for (let i = 1; i <= gameKeys(dataGames).length; i++)
       row.append(cell(posmap[i]));
     //if (week == 'week14'){
@@ -76,7 +74,7 @@ function initTable(userData, dataWinners, dataGames, week) {
     //}
     for (const [idx, game] of Object.entries(posmap)) {
       const rank = `rank${idx - 5}`;
-      const iRow = parseInt(idx) + (bowls.length ? 3 : 2);
+      const iRow = parseInt(idx) + 2;
       if (weekInfo.hasOwnProperty(game)) {
         const info = weekInfo[game];
         if (info) {
@@ -118,6 +116,19 @@ function initTable(userData, dataWinners, dataGames, week) {
       }
     }
 
+    // Bowls count toward the same total; their columns go after the tiebreaker.
+    const bowlCells = bowls.map((key) => {
+      const info = weekInfo[key];
+      const c = cell(key);
+      if (info?.pick && dataGames[key].time < unixNow)
+        c.textContent = `${info.pick}: ${info.points}`;
+      if (info?.pick && dataWinners[key] == info.pick) {
+        c.style.background = colorW;
+        points += parseInt(info.points);
+      }
+      return c;
+    });
+
     if (points > winner["points"]) {
       winner["points"] = points;
       winner.user = [user];
@@ -144,20 +155,7 @@ function initTable(userData, dataWinners, dataGames, week) {
     }
     row.append(cellt);
 
-    // Bowls have their own total and do not affect the bracket standings.
-    let bowlPoints = 0;
-    for (const key of bowls) {
-      const info = weekInfo[key];
-      const c = cell(key);
-      if (info?.pick && dataGames[key].time < unixNow)
-        c.textContent = `${info.pick}: ${info.points}`;
-      if (info?.pick && dataWinners[key] == info.pick) {
-        c.style.background = colorW;
-        bowlPoints += parseInt(info.points);
-      }
-      row.append(c);
-    }
-    bowlCell.textContent = bowlPoints;
+    row.append(...bowlCells);
     cellp.textContent = points;
     if (week == "cfp") pp = potentialPoints(dataGames, weekInfo, dataWinners);
     cpp.textContent = pp;
@@ -253,14 +251,6 @@ function th(data) {
   rowGames.append(cellp);
   rowGames.append(c);
 
-  const bowls = bowlKeys(data);
-  if (bowls.length) {
-    const b = document.createElement("th");
-    b.textContent = "Bowl Points";
-    rowGames.append(b);
-    rowDates.append(holder());
-  }
-
   const addGame = (game) => {
     if (data.hasOwnProperty(game)) {
       let cell = document.createElement("th");
@@ -285,7 +275,7 @@ function th(data) {
   rowGames.append(tbc);
   rowDates.append(tbcell);
 
-  bowls.forEach(addGame);
+  bowlKeys(data).forEach(addGame);
 }
 
 const holder = () => {
@@ -454,7 +444,9 @@ function renderInner() {
   const week = currentWeek();
   const table = document.getElementById("tbody");
   while (table.firstChild) table.removeChild(table.firstChild);
-  if (week != "cfp") document.getElementById("playoffBracket").replaceChildren();
+  if (week != "cfp")
+    for (const id of ["playoffTabs", "playoffBracket"])
+      document.getElementById(id).replaceChildren();
   if (week == "season") {
     displaySeason(seasonData);
     return;
@@ -462,13 +454,15 @@ function renderInner() {
   if (!dataGames || !Object.keys(dataGames).includes(week)) return;
   const merged = mergedWinners(week);
   const schedule = resolveSchedule(dataGames[week], merged);
+  initTable(userData, merged, schedule, week);
+  // After the table, so the tabs measure the page at its full height.
   if (week == "cfp")
     renderBracket(document.getElementById("playoffBracket"), schedule, {
       winners: merged,
       live: live.week === week ? live.games : {},
-      below: { label: "Standings", node: document.querySelector(".table-responsive") },
+      standings: document.querySelector(".table-responsive"),
+      tabsIn: document.getElementById("playoffTabs"),
     });
-  initTable(userData, merged, schedule, week);
   displayTBR(merged);
   applyLiveScores(week);
 }
